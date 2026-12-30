@@ -5,11 +5,11 @@ Ontario — plotted on a street map.
 
 **Live: https://www.hazaras.ca/Radar-map/**
 
-One radar, one road. The page draws the radar's beam (±20° detection, ±11°
-half-power), its 100 m range and the count line, then every vehicle the radar
-counted as a dot coloured by speed. A panel gives the count, mean, 85th
-percentile and share over the 50 km/h limit, with an hourly histogram and
-filters by time window and direction.
+One radar, one road. The page colours the street by the mean speed of the
+vehicles counted on each stretch of it — green for the slowest, yellow in
+between, red for the fastest — and gives the count, mean, 85th percentile and
+share over the 50 km/h limit, with an hourly histogram and filters by time
+window and direction.
 
 It is a static page: Leaflet, the tiles and the data are all in this repository,
 so nothing is fetched from anywhere else and there is no backend.
@@ -38,8 +38,8 @@ epoch,dir,kmh,dist_m,snr,angle,batch
 - `angle` — degrees from the boresight (positive = right of it)
 - `batch` — the upload file the row came from
 
-The radar faces 38.7° (north-east, along the street towards Main Street North),
-so a vehicle's radial speed is its true speed and the counts are per crossing.
+A vehicle's radial speed is very close to its true speed (the radar looks
+along the street), and the counts are per crossing.
 
 ## How the data gets here
 

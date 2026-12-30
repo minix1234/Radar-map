@@ -52,9 +52,11 @@
 
   .stat .v { font-size: 17px; font-weight: 650; font-variant-numeric: tabular-nums; }
   .stat .k { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
-  .legend { display: flex; flex-wrap: wrap; gap: 3px 12px; margin-top: 9px; font-size: 11px; color: var(--muted); }
-  .legend span { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
-  .dot { width: 9px; height: 9px; border-radius: 50%; border: 1px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.18); }
+  .legend { margin-top: 9px; font-size: 11px; color: var(--muted); }
+  .ramp { max-width: 300px; }
+  .ramp-bar { height: 9px; border-radius: 5px; box-shadow: inset 0 0 0 1px rgba(0,0,0,.1); }
+  .ramp-ticks { display: flex; justify-content: space-between; margin-top: 2px; font-size: 10px; font-variant-numeric: tabular-nums; }
+  .ramp-cap { margin-top: 3px; font-size: 10.5px; color: var(--subtle); }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
   .chips button {
     font: inherit; font-size: 12px; padding: 5px 10px; border-radius: 999px;
@@ -111,14 +113,32 @@
     return [p2 * 180 / Math.PI, l2 * 180 / Math.PI];
   }
 
-  function speedColor(v) {
-    if (v < 30) return '#2b8a3e';
-    if (v < 40) return '#82c91e';
-    if (v < 50) return '#f0b100';
-    if (v < 60) return '#f76707';
-    return '#c92a2a';
+  // Speed ramp for the heat map: green (slow) through amber to red (fast). The
+  // stops are the centres of the hourly chart's speed bands, so one colour means
+  // the same speed in the ribbon and in the chart.
+  var RAMP = [[25, '#2b8a3e'], [35, '#82c91e'], [45, '#f0b100'], [55, '#f76707'], [65, '#c92a2a']];
+  var RAMP_LO = RAMP[0][0], RAMP_HI = RAMP[RAMP.length - 1][0];
+
+  function rgb(h) { return [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)]; }
+
+  function heatColor(v) {
+    if (!(v > RAMP_LO)) return RAMP[0][1];
+    if (v >= RAMP_HI) return RAMP[RAMP.length - 1][1];
+    for (var i = 1; i < RAMP.length; i++) {
+      if (v <= RAMP[i][0]) {
+        var a = RAMP[i - 1], b = RAMP[i], t = (v - a[0]) / (b[0] - a[0]);
+        var ca = rgb(a[1]), cb = rgb(b[1]);
+        return 'rgb(' + [0, 1, 2].map(function (k) { return Math.round(ca[k] + (cb[k] - ca[k]) * t); }).join(',') + ')';
+      }
+    }
+    return RAMP[RAMP.length - 1][1];
   }
-  var LEGEND = [[25, '< 30'], [35, '30–40'], [45, '40–50'], [55, '50–60'], [65, '60+']];
+
+  function rampGradient() {
+    return 'linear-gradient(90deg,' + RAMP.map(function (r) {
+      return r[1] + ' ' + ((r[0] - RAMP_LO) / (RAMP_HI - RAMP_LO) * 100).toFixed(0) + '%';
+    }).join(',') + ')';
+  }
 
   function quantile(vals, q) {
     if (!vals.length) return NaN;
@@ -127,7 +147,8 @@
     return s[lo] + (s[hi] - s[lo]) * (k - lo);
   }
 
-  var site, events = [], ptsLayer, map, state = { dir: 'all', window: 'all' };
+  var site, events = [], heatLayer, map, lastRows = [], state = { dir: 'all', window: 'all' };
+  var RIBBON_M = 7.4;   // width of the heat ribbon on the road, metres
   var siteIdx = 0;
 
   function parseCsv(text) {
@@ -193,101 +214,121 @@
     return dest(site.lat, site.lon, brg, e.dist);
   }
 
-  function wedge(r, half) {
-    var pts = [[site.lat, site.lon]];
-    for (var a = -half; a <= half + 0.001; a += 2) {
-      pts.push(dest(site.lat, site.lon, site.boresight_deg + a, r));
+  // The road as a line with a metre coordinate s: 0 at its far end (Main St N).
+  var road = null;
+  var SIGMA = 5;   // metres along the road a detection's speed is spread over
+
+  function roadAxis() {
+    var pts = site.road.points.map(function (p) { return ll2m(p[0], p[1]); });
+    var cum = [0];
+    for (var i = 0; i < pts.length - 1; i++) {
+      cum.push(cum[i] + Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]));
     }
-    pts.push([site.lat, site.lon]);
-    return pts;
-  }
-  function arc(r, half) {
-    var pts = [];
-    for (var a = -half; a <= half + 0.001; a += 1) {
-      pts.push(dest(site.lat, site.lon, site.boresight_deg + a, r));
-    }
-    return pts;
+    road = { pts: pts, cum: cum, len: cum[cum.length - 1] };
   }
 
-  function drawCoverage() {
-    var L_ = window.L;
-
-    L_.polyline(site.road.points, {
-      color: '#2f3b52', weight: 3, opacity: .35, dashArray: '6 5', interactive: false
-    }).addTo(map);
-
-    L_.polygon(wedge(site.range_m, site.beam_deg), {
-      color: '#1f6feb', weight: 1.2, opacity: .5, fillColor: '#1f6feb', fillOpacity: .07, interactive: false
-    }).addTo(map);
-    L_.polygon(wedge(site.range_m, site.hpbw_deg), {
-      color: 'none', fillColor: '#1f6feb', fillOpacity: .07, interactive: false
-    }).addTo(map);
-
-    L_.circle([site.lat, site.lon], { radius: site.range_m, color: '#1f6feb', weight: 1, opacity: .35, dashArray: '3 6', fill: false, interactive: false }).addTo(map);
-
-    // the count line: the trip circle inside the filter window
-    L_.polyline(arc(site.trip_m, site.max_angle_deg), {
-      color: '#d6336c', weight: 2.5, opacity: .9, interactive: false
-    }).addTo(map)
-      .bindTooltip('count line · ' + site.trip_m + ' m', { permanent: false, sticky: true, className: 'lbl' });
-
-    // boresight
-    L_.polyline([[site.lat, site.lon], dest(site.lat, site.lon, site.boresight_deg, site.range_m)], {
-      color: '#1f6feb', weight: 1, opacity: .35, dashArray: '2 5', interactive: false
-    }).addTo(map);
-
-    var icon = L_.divIcon({
-      className: '', iconSize: [26, 26], iconAnchor: [13, 13],
-      html: '<div style="position:relative;width:26px;height:26px">' +
-            '<div style="position:absolute;inset:0;border-radius:50%;background:rgba(214,51,108,.22)"></div>' +
-            '<div style="position:absolute;inset:8px;border-radius:50%;background:#d6336c;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4)"></div>' +
-            '</div>'
-    });
-    L_.marker([site.lat, site.lon], { icon: icon, interactive: false }).addTo(map);
-  }
-
-  // First building edge a ray meets, in metres from the radar (Infinity if clear).
-  function rayHit(deg) {
-    var dx = Math.sin(deg * Math.PI / 180), dy = Math.cos(deg * Math.PI / 180);
-    var best = Infinity;
-    (site.buildings || []).forEach(function (poly) {
-      for (var i = 0; i < poly.length; i++) {
-        var a = ll2m(poly[i][0], poly[i][1]);
-        var b = ll2m(poly[(i + 1) % poly.length][0], poly[(i + 1) % poly.length][1]);
-        var ex = b[0] - a[0], ey = b[1] - a[1];
-        var den = dx * ey - dy * ex;
-        if (Math.abs(den) < 1e-9) continue;
-        var t = (a[0] * ey - a[1] * ex) / den;
-        var u = (a[0] * dy - a[1] * dx) / den;
-        if (t > 0 && u >= 0 && u <= 1 && t < best) best = t;
+  function roadXY(s) {
+    s = Math.max(0, Math.min(road.len, s));
+    for (var i = 0; i < road.pts.length - 1; i++) {
+      if (s <= road.cum[i + 1] || i === road.pts.length - 2) {
+        var f = (s - road.cum[i]) / (road.cum[i + 1] - road.cum[i]);
+        return [road.pts[i][0] + f * (road.pts[i + 1][0] - road.pts[i][0]),
+                road.pts[i][1] + f * (road.pts[i + 1][1] - road.pts[i][1])];
       }
-    });
+    }
+    return road.pts[0];
+  }
+
+  function roadLatLng(s) {
+    var xy = roadXY(s);
+    return xy2ll(xy[0], xy[1]);
+  }
+
+  function xy2ll(x, y) {
+    return [site.lat + y / 110574, site.lon + x / (111320 * Math.cos(site.lat * Math.PI / 180))];
+  }
+
+  // Nearest point on the road: metres along it, and how far off it the point is.
+  function projectRoad(x, y) {
+    var best = { d: Infinity, s: 0 };
+    for (var i = 0; i < road.pts.length - 1; i++) {
+      var a = road.pts[i], b = road.pts[i + 1];
+      var dx = b[0] - a[0], dy = b[1] - a[1], L2 = dx * dx + dy * dy;
+      var t = L2 ? ((x - a[0]) * dx + (y - a[1]) * dy) / L2 : 0;
+      t = Math.max(0, Math.min(1, t));
+      var d = Math.hypot(x - (a[0] + t * dx), y - (a[1] + t * dy));
+      if (d < best.d) best = { d: d, s: road.cum[i] + t * (road.cum[i + 1] - road.cum[i]) };
+    }
     return best;
   }
 
-  function drawBuildings() {
+  // The heat map: the road coloured by the mean speed of the vehicles counted on
+  // each stretch of it. Every detection is placed, projected onto the road, then
+  // smoothed with a Gaussian of SIGMA metres: the colour is the local mean speed.
+  function drawHeat(rows) {
     var L_ = window.L;
-    var sky = [], first = Infinity;
-    for (var a = -site.beam_deg; a <= site.beam_deg + 0.001; a += 1) {
-      var h = rayHit(site.boresight_deg + a);
-      sky.push([a, h]);
-      if (h < first) first = h;
-    }
-    (site.buildings || []).forEach(function (poly) {
-      if (poly.length < 3) return;
-      L_.polygon(poly, { color: '#6b7280', weight: 1, opacity: .55, fillColor: '#6b7280', fillOpacity: .14, interactive: false }).addTo(map);
-    });
-    if (first < site.range_m) {
-      var pts = [[site.lat, site.lon]];
-      sky.forEach(function (s) {
-        pts.push(dest(site.lat, site.lon, site.boresight_deg + s[0], Math.min(s[1], site.range_m)));
-      });
-      pts.push([site.lat, site.lon]);
-      L_.polygon(pts, { color: 'none', fillColor: '#d6336c', fillOpacity: .16, interactive: false }).addTo(map);
-    }
-    return first;
-  }
+    heatLayer.clearLayers();
+    if (!rows.length) return;
 
+    var seen = rows.map(function (e) {
+      var p = place(e), xy = ll2m(p[0], p[1]);
+      return { s: projectRoad(xy[0], xy[1]).s, kmh: e.kmh };
+    });
+
+    var s0 = Infinity, s1 = -Infinity;
+    seen.forEach(function (o) { if (o.s < s0) s0 = o.s; if (o.s > s1) s1 = o.s; });
+
+    var pad = SIGMA;
+    var a = Math.max(0, s0 - pad), b = Math.min(road.len, s1 + pad);
+    var step = Math.max(1, (b - a) / 80);
+
+    var nodes = [];
+    for (var s = a; s <= b + step * 0.5; s += step) {
+      var sw = 0, sv = 0;
+      for (var k = 0; k < seen.length; k++) {
+        var d = seen[k].s - s;
+        if (d > 3 * SIGMA || d < -3 * SIGMA) continue;
+        var w = Math.exp(-0.5 * d * d / (SIGMA * SIGMA));
+        sw += w; sv += w * seen[k].kmh;
+      }
+      if (sw > 0) nodes.push({ s: s, v: sv / sw });
+    }
+    if (nodes.length < 2) return;
+
+    // The ribbon is a strip RIBBON_M wide on the road centreline, in metres so it
+    // stays on the road at every zoom. Consecutive steps of like colour are merged
+    // into one polygon: a polygon per metre would show a seam at every metre.
+    function edge(nd, off) {
+      var a = roadXY(nd.s - 0.5), b = roadXY(nd.s + 0.5), xy = roadXY(nd.s);
+      var dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy) || 1;
+      return xy2ll(xy[0] - dy / len * off, xy[1] + dx / len * off);
+    }
+    var hw = RIBBON_M / 2, runs = [];
+    for (var i = 0; i < nodes.length - 1; i++) {
+      var v = (nodes[i].v + nodes[i + 1].v) / 2, c = heatColor(Math.round(v / 2) * 2);
+      var last = runs[runs.length - 1];
+      if (last && last.c === c) {
+        last.to = i + 1; last.v += v; last.k++;
+      } else {
+        runs.push({ from: i, to: i + 1, c: c, v: v, k: 1, n: 0 });
+      }
+    }
+    runs.forEach(function (r) {
+      var s0 = nodes[r.from].s, s1 = nodes[r.to].s;
+      seen.forEach(function (o) { if (o.s >= s0 && o.s <= s1) r.n++; });
+    });
+    function band(from, to, off) {
+      var pts = [], j;
+      for (j = from; j <= to; j++) pts.push(edge(nodes[j], off));
+      for (j = to; j >= from; j--) pts.push(edge(nodes[j], -off));
+      return pts;
+    }
+    runs.forEach(function (r) {
+      L_.polygon(band(r.from, r.to, hw), { stroke: false, fillColor: r.c, fillOpacity: .88 })
+        .addTo(heatLayer)
+        .bindTooltip('≈' + Math.round(r.v / r.k) + ' km/h · ' + r.n + ' vehicles', { className: 'lbl', sticky: true });
+    });
+  }
   function render() {
     var lo = Math.min.apply(null, events.map(function (e) { return e.t; }));
     var hi = Math.max.apply(null, events.map(function (e) { return e.t; }));
@@ -298,20 +339,8 @@
       return true;
     });
 
-    ptsLayer.clearLayers();
-    var step = Math.max(1, Math.ceil(rows.length / 4000));
-    for (var i = 0; i < rows.length; i += step) {
-      var e = rows[i];
-      var p = place(e);
-      window.L.circleMarker(p, {
-        radius: 4.5, color: 'rgba(255,255,255,.85)', weight: 0.8, fillColor: speedColor(e.kmh), fillOpacity: .62
-      }).addTo(ptsLayer)
-        .bindTooltip(
-          '<b>' + Math.round(e.kmh) + ' km/h</b> · ' + e.dir + '<br>' +
-          Math.round(e.dist) + ' m · ' + e.snr + ' snr<br>' +
-          new Date(e.t * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }),
-          { className: 'lbl', sticky: true });
-    }
+    drawHeat(rows);
+    lastRows = rows;
 
     var v = rows.map(function (e) { return e.kmh; });
     $('s-count').textContent = rows.length;
@@ -354,9 +383,10 @@
   }
 
   function buildUi() {
-    $('legend').innerHTML = LEGEND.map(function (l) {
-      return '<span><i class="dot" style="background:' + speedColor(l[0]) + '"></i>' + l[1] + ' km/h</span>';
-    }).join('') + '<span><i class="dot" style="background:#fff;box-shadow:0 0 0 2px #d6336c"></i>count line</span>';
+    $('legend').innerHTML =
+      '<div class="ramp"><div class="ramp-bar" style="background:' + rampGradient() + '"></div>' +
+      '<div class="ramp-ticks">' + RAMP.map(function (r) { return '<span>' + r[0] + '</span>'; }).join('') + '</div></div>' +
+      '<div class="ramp-cap">km/h · mean speed on each stretch of road</div>';
 
     var chips = document.getElementById('chips');
     chips.innerHTML = '';
@@ -383,7 +413,7 @@
     fetch('site.json', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (cfg) {
       site = cfg.sites[siteIdx];
       $('site-name').textContent = site.road.name;
-      $('site-sub').textContent = site.name + ' · radar faces ' + Math.round(site.boresight_deg) + '°';
+      $('site-sub').textContent = site.name;
 
       map = window.L.map('map', { zoomControl: false, minZoom: site.tiles.min_zoom, maxZoom: site.tiles.max_zoom, attributionControl: true })
         .setView([site.lat, site.lon], 18);
@@ -394,22 +424,19 @@
         attribution: '&copy; OpenStreetMap contributors'
       }).addTo(map);
 
-      ptsLayer = window.L.layerGroup().addTo(map);
-      drawCoverage();
-      var firstHit = drawBuildings();
+      roadAxis();
+      heatLayer = window.L.layerGroup().addTo(map);
 
-      var b = window.L.latLngBounds([site.lat, site.lon]);
-      wedge(site.range_m, site.beam_deg).forEach(function (p) { b.extend(p); });
-
-      var onAxis = rayHit(site.boresight_deg);
-      var note = 'beam ±' + site.beam_deg + '° / ±' + site.hpbw_deg + '° half-power · range ' + site.range_m +
-                 ' m · count line ' + site.trip_m + ' m';
-      if (onAxis < site.range_m) {
-        note = 'Line of sight blocked at ' + Math.round(onAxis) + ' m (building) · ' + note;
-      } else if (firstHit < site.range_m) {
-        note = 'Boresight clear to ' + site.range_m + ' m; sides of the beam shadowed from ' + Math.round(firstHit) +
-               ' m by buildings · ' + note;
+      // the view: the stretch of street the radar covers
+      var b = window.L.latLngBounds([]);
+      for (var s = 0; s <= road.len; s += 5) {
+        var xy = roadXY(s);
+        if (Math.hypot(xy[0], xy[1]) <= site.range_m) b.extend(roadLatLng(s));
       }
+      if (!b.isValid()) b = window.L.latLngBounds(site.road.points);
+
+      var note = 'Colour is the mean speed of the vehicles counted on each stretch of road · ' +
+                 'speeds are the radar\'s reading along the street';
 
       fetch('data/vehicles.csv', { cache: 'no-store' }).then(function (r) {
         if (r.ok) return r.text();
@@ -421,7 +448,7 @@
         });
       }).then(function (text) {
         events = parseCsv(text || '');
-        if (!events.length) note = 'No detections yet. ' + note;
+        if (!events.length) note = 'No detections yet.';
         $('note').textContent = note;
         buildUi();
         render();
