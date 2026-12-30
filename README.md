@@ -3,7 +3,7 @@
 Vehicle counts from an HLK-LD2451 24 GHz radar on Cedar Street, Waterdown,
 Ontario — plotted on a street map.
 
-**Live: https://www.hazaras.ca/radar-map/**
+**Live: https://www.hazaras.ca/Radar-map/**
 
 One radar, one road. The page draws the radar's beam (±20° detection, ±11°
 half-power), its 100 m range and the count line, then every vehicle the radar
